@@ -54,6 +54,51 @@ def run_graphql(query):
     return json.loads(raw) if raw else {}
 
 
+def list_existing_labels():
+    """Returns the set of label names defined in the current repository."""
+    raw = run_cmd(["gh", "label", "list", "--limit", "1000", "--json", "name"])
+    if not raw:
+        return set()
+    return {item["name"] for item in json.loads(raw)}
+
+
+def list_existing_milestones():
+    """Returns the set of milestone titles defined in the current repository."""
+    raw = run_cmd(
+        ["gh", "api", "repos/{owner}/{repo}/milestones", "--paginate", "--jq", ".[].title"]
+    )
+    if not raw:
+        return set()
+    return {line.strip() for line in raw.splitlines() if line.strip()}
+
+
+def select_available_labels(requested, available):
+    """Keeps only labels that exist in the repository and warns about the rest."""
+    applicable = requested & available
+    missing = requested - available
+    if missing:
+        print(
+            "[WARN] Skipping labels that do not exist in this repository: "
+            + ", ".join(sorted(missing)),
+            file=sys.stderr,
+        )
+    return applicable
+
+
+def milestone_to_apply(current_milestone, preferred_title, available_milestones):
+    """Returns the milestone title to set, or None when it should be skipped."""
+    if current_milestone:
+        return None
+    if preferred_title in available_milestones:
+        return preferred_title
+    print(
+        f"[WARN] Skipping milestone '{preferred_title}' because it does not exist "
+        "in this repository.",
+        file=sys.stderr,
+    )
+    return None
+
+
 def triage_issue(issue):
     """Triages a newly created issue."""
     num = issue["number"]
@@ -120,10 +165,11 @@ def triage_issue(issue):
     effort = "Medium"
 
     # 6. Apply Milestone and Labels via gh issue edit
-    new_labels = labels_to_add - existing_labels
+    new_labels = select_available_labels(labels_to_add - existing_labels, list_existing_labels())
     edit_cmd = ["gh", "issue", "edit", str(num)]
-    if not issue.get("milestone"):
-        edit_cmd.extend(["--milestone", "Future"])
+    milestone = milestone_to_apply(issue.get("milestone"), "Future", list_existing_milestones())
+    if milestone:
+        edit_cmd.extend(["--milestone", milestone])
     for l in new_labels:
         edit_cmd.extend(["--add-label", l])
 
@@ -221,10 +267,11 @@ def triage_pull_request(pr):
             labels_to_add.add("Python")
 
     # 3. Apply Milestone and Labels via gh pr edit
-    new_labels = labels_to_add - existing_labels
+    new_labels = select_available_labels(labels_to_add - existing_labels, list_existing_labels())
     edit_cmd = ["gh", "pr", "edit", str(num)]
-    if not pr.get("milestone"):
-        edit_cmd.extend(["--milestone", "Future"])
+    milestone = milestone_to_apply(pr.get("milestone"), "Future", list_existing_milestones())
+    if milestone:
+        edit_cmd.extend(["--milestone", milestone])
     for l in new_labels:
         edit_cmd.extend(["--add-label", l])
 
