@@ -107,8 +107,9 @@ class RfPlacementProofTest {
     Part second = model.partOf(job.board.components.get("R2"));
     assertEquals(25.0, second.centreX(), 0.5);
     assertTrue(second.padAtY(second.pads.get(0)) > second.padAtY(second.pads.get(1)) + 3.9);
-    // Twice 20 mm between the connectors minus the 4 mm spanned by each resistor.
-    assertEquals(32.0, stats.finalScore, 0.3);
+    // Twice 20 mm between the connectors minus the 4 mm spanned by each resistor. All four
+    // connections are local.
+    assertEquals(32.0 * RfPlacementLocality.LOCAL_WEIGHT, stats.finalScore, 1.2);
     assertTrue(stats.row(RfPlacementStats.MOVES).kept > 0);
     assertTrue(stats.row(RfPlacementStats.TURNS).kept > 0);
     assertTrue(model.legal(part));

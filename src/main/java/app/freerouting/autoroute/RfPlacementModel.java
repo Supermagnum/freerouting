@@ -190,6 +190,7 @@ final class RfPlacementModel {
     boolean powered;
     boolean plane;
     boolean ground;
+    boolean local;
     double weight;
     double cost;
     final List<Pad> pads = new ArrayList<>();

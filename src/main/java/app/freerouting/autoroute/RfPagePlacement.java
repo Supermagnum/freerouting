@@ -112,6 +112,11 @@ final class RfPagePlacement {
     for (Group group : result) {
       for (Part part : group.members) {
         if (part.movable) {
+          // A part that serves a fixed part of its page stays with that part.
+          Part owner = RfPlacementLocality.ownerOf(part);
+          if (owner != null && !owner.movable && owner != group.main) {
+            continue;
+          }
           RfCircuitPlacement.addGroupTerm(model, part, group);
         }
       }

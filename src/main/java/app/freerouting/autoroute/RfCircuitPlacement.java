@@ -45,6 +45,7 @@ final class RfCircuitPlacement {
 
   /** Adds the cost terms that do not depend on the page rule. */
   static void addTerms(RfPlacementModel model) {
+    RfPlacementLocality.apply(model);
     addDecoupling(model);
     addThermistors(model);
     addChains(model);
@@ -485,6 +486,10 @@ final class RfCircuitPlacement {
         // Order of the first layout: main parts of pages, then parts tied to placed ones, with
         // larger parts slightly ahead because they are harder to fit later.
         double score = Math.sqrt(part.area) * 0.5 + part.pads.size() * 0.1;
+        if (centre != null && !part.isIc()) {
+          // Larger satellites are placed before small ones take the room at their pin.
+          score += Math.sqrt(part.area) * 1.5;
+        }
         if (centre != null) {
           score += 5.0 + centre[2];
         }
@@ -641,6 +646,10 @@ final class RfCircuitPlacement {
       for (Part part : movable) {
         Group group = part.group;
         if (group == null || group.main == part || part.host != null || !group.main.placed) {
+          continue;
+        }
+        Part owner = RfPlacementLocality.ownerOf(part);
+        if (owner != null && !owner.movable && owner != group.main) {
           continue;
         }
         double dx = part.centreX() - group.main.centreX();

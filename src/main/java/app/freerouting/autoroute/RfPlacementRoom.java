@@ -73,6 +73,8 @@ final class RfPlacementRoom {
   private int shared;
   private int missing;
   boolean relaxed;
+  private final double wanted;
+  RfPlacementEscape escape;
 
   private double cell;
   private int columns;
@@ -129,6 +131,7 @@ final class RfPlacementRoom {
     }
     NetClass base = classes == 0 ? null : rules.getDefaultNetClass();
     channel = base == null ? 0.4 : channelOf(base);
+    this.wanted = wanted;
     this.factor = fitted(wanted);
     for (Part part : model.parts) {
       build(part);
@@ -487,6 +490,10 @@ final class RfPlacementRoom {
     close.add(key(a, b));
   }
 
+  boolean isClose(Part a, Part b) {
+    return close.contains(key(a, b));
+  }
+
   private static long key(Part a, Part b) {
     return ((long) Math.min(a.index, b.index) << 32) | Math.max(a.index, b.index);
   }
@@ -526,6 +533,10 @@ final class RfPlacementRoom {
         model.addTerm(term);
       }
     }
+    if (matrix.length > 0) {
+      escape = escapeFor();
+      escape.addTerms();
+    }
     model.job.logInfo(
         String.format(
             Locale.ROOT,
@@ -535,6 +546,35 @@ final class RfPlacementRoom {
             vias,
             shared,
             missing));
+  }
+
+  private RfPlacementEscape escapeFor() {
+    RoutingBoard board = model.job.board;
+    NetClass base = board.rules.getDefaultNetClass();
+    double pitch = 2.0 * channel;
+    ViaInfo via = viaFor(base);
+    if (via != null && via.getPadstack() != null) {
+      ConvexShape shape = via.getPadstack().getShape(via.getPadstack().fromLayer());
+      if (shape != null) {
+        int cls = via.getClearanceClassIndex();
+        pitch = Math.max(channel, shape.maxWidth() / model.scale + clearance(cls, 1));
+      }
+    }
+    Map<Integer, Double> widths = new HashMap<>();
+    return new RfPlacementEscape(
+        model,
+        link ->
+            widths.computeIfAbsent(
+                link.number,
+                n -> {
+                  Net net = board.rules.nets.get(n);
+                  NetClass own = net == null ? null : net.getNetClass();
+                  return own == null ? 1.0 : Math.max(1.0, Math.min(3.0, channelOf(own) / channel));
+                }),
+        channel,
+        Math.min(pitch, 4.0 * channel),
+        // The escape cost is soft, so it keeps the full weight on dense boards.
+        Math.min(1.0, wanted));
   }
 
   /** Extra area factor for page sizing: half again as much area per unit of the factor. */
@@ -646,6 +686,9 @@ final class RfPlacementRoom {
     if (load == null) {
       return;
     }
+    if (escape != null) {
+      escape.refresh();
+    }
     Arrays.fill(load, 0.0);
     for (Part part : model.parts) {
       if (!part.placed || part.can) {
@@ -700,6 +743,9 @@ final class RfPlacementRoom {
     if (learned == null) {
       return;
     }
+    if (escape != null) {
+      escape.learn(x0, y0, x1, y1);
+    }
     int steps = (int) Math.ceil(Math.hypot(x1 - x0, y1 - y0) / (cell / 2.0)) + 1;
     Set<Integer> seen = new HashSet<>();
     for (int i = 0; i <= steps; i++) {
@@ -718,6 +764,9 @@ final class RfPlacementRoom {
    */
   void steer(boolean on) {
     steering = on;
+    if (escape != null) {
+      escape.steer(on);
+    }
   }
 
   /** Crowding learned at a point. */

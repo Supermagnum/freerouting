@@ -35,6 +35,10 @@ final class RfPlacementSearch {
   private static final double MISSING_COST = 40.0;
   // Routing rounds without improvement before the rounds end.
   private static final int PATIENCE = 2;
+  // A part is moved home by force when its local connections are longer than this.
+  private static final double STRANDED_MM = 5.0;
+  // Most parts that give up their place for one stranded part.
+  private static final int MAX_DISPLACED = 8;
 
   /** A layout with the changes that led to it. */
   static final class Layout {
@@ -68,6 +72,8 @@ final class RfPlacementSearch {
   private int round;
   private List<Part> movable = List.of();
   private List<Part> focus = List.of();
+  private List<Part> satellites = List.of();
+  private List<Part> anchors = List.of();
   private Map<String, Long> kept;
   private double cost;
   private double shown = Double.POSITIVE_INFINITY;
@@ -424,6 +430,20 @@ final class RfPlacementSearch {
       }
     }
     movable = list;
+    satellites = new ArrayList<>();
+    anchors = new ArrayList<>();
+    for (Part part : list) {
+      if (part.host != null) {
+        continue;
+      }
+      if (RfPlacementLocality.anchor(part)) {
+        if (!RfPlacementLocality.satellites(part).isEmpty()) {
+          anchors.add(part);
+        }
+      } else if (part.nets.stream().anyMatch(link -> link.local)) {
+        satellites.add(part);
+      }
+    }
   }
 
   /** Improves the current layout without other starts. Used by tests. */
@@ -505,9 +525,14 @@ final class RfPlacementSearch {
 
   private void trial(double temperature, double reach, double progress) {
     List<Part> pool = !focus.isEmpty() && random.nextBoolean() ? focus : movable;
+
     Part part = pool.get(random.nextInt(pool.size()));
     int kind = random.nextInt(1000);
-    if (kind < 20 && !networks.sources.isEmpty()) {
+    if (kind >= 990 && !satellites.isEmpty()) {
+      displace(satellites.get(random.nextInt(satellites.size())), temperature);
+    } else if (kind >= 980 && kind < 990 && !anchors.isEmpty()) {
+      moveCluster(anchors.get(random.nextInt(anchors.size())), temperature, reach);
+    } else if (kind < 20 && !networks.sources.isEmpty()) {
       suggest(part);
     } else if (kind < 120) {
       swap(part, temperature);
@@ -682,6 +707,112 @@ final class RfPlacementSearch {
         ok = false;
         break;
       }
+    }
+    change.settle(RfPlacementStats.GROUPS, ok, temperature);
+  }
+
+  /**
+   * Moves a part with stretched local connections next to its neighbours. Smaller parts in the way
+   * give up their place and are placed again nearby.
+   */
+  private void displace(Part part, double temperature) {
+    if (RfPlacementLocality.stretch(model, part) < STRANDED_MM) {
+      return;
+    }
+    double[] target = RfCircuitPlacement.neighbourCentre(model, part);
+    if (target == null) {
+      return;
+    }
+    final double[] old = pose(part);
+    double reach = Math.sqrt(part.area) + 1.0;
+    double x = target[0] + (random.nextDouble() - 0.5) * reach;
+    double y = target[1] + (random.nextDouble() - 0.5) * reach;
+    int rot = random.nextInt(model.rotations.length);
+    model.setCentre(part, x, y, rot);
+    List<Part> members = new ArrayList<>();
+    members.add(part);
+    boolean ok = true;
+    for (Part other : model.parts) {
+      if (other == part || !other.active || !model.room.near(part, other)) {
+        continue;
+      }
+      boolean sameSide = other.front == part.front || other.through || part.through;
+      if (!(sameSide
+              && RfPlacementModel.overlaps(
+                  part.box, other.box, model.room.gap(part, other, RfPlacementModel.GAP_MM)))
+          && model.room.clear(part, other)) {
+        continue;
+      }
+      if (!other.movable
+          || !other.placed
+          || other.can
+          || other.host != null
+          || other.area > part.area * 1.5
+          || RfPlacementLocality.anchor(other)
+          || members.size() > MAX_DISPLACED) {
+        ok = false;
+        break;
+      }
+      members.add(other);
+    }
+    model.setPose(part, old[0], old[1], (int) old[2]);
+    if (!ok) {
+      return;
+    }
+    stats.row(RfPlacementStats.GROUPS).tried++;
+    final Change change = new Change(members);
+    for (Part member : members) {
+      member.active = false;
+    }
+    part.active = true;
+    ok = model.placeNearest(part, x, y, new int[] {rot}, 2.0);
+    for (int i = 1; ok && i < members.size(); i++) {
+      Part other = members.get(i);
+      other.active = true;
+      ok =
+          model.placeNearest(
+              other, other.centreX(), other.centreY(), model.choicesFrom(other.rot), 6.0);
+    }
+    for (Part member : members) {
+      member.active = true;
+    }
+    change.settle(RfPlacementStats.GROUPS, ok, temperature);
+  }
+
+  /** Moves an active part together with the small parts that serve it. */
+  private void moveCluster(Part anchor, double temperature, double reach) {
+    List<Part> members = new ArrayList<>();
+    members.add(anchor);
+    for (Part other : RfPlacementLocality.satellites(anchor)) {
+      if (other.movable
+          && other.placed
+          && other.host == null
+          && Math.hypot(other.centreX() - anchor.centreX(), other.centreY() - anchor.centreY())
+              < Math.sqrt(anchor.area) + 8.0) {
+        members.add(other);
+      }
+    }
+    if (members.size() < 2) {
+      return;
+    }
+    stats.row(RfPlacementStats.GROUPS).tried++;
+    final Change change = new Change(members);
+    double dx = (random.nextDouble() * 2.0 - 1.0) * reach;
+    double dy = (random.nextDouble() * 2.0 - 1.0) * reach;
+    for (Part member : members) {
+      member.active = false;
+    }
+    boolean ok = true;
+    for (Part member : members) {
+      member.active = true;
+      if (!model.placeNearest(
+          member, member.centreX() + dx, member.centreY() + dy, new int[] {member.rot}, 2.0)) {
+        ok = false;
+        break;
+      }
+    }
+    for (Part member : members) {
+      member.active = true;
     }
     change.settle(RfPlacementStats.GROUPS, ok, temperature);
   }
